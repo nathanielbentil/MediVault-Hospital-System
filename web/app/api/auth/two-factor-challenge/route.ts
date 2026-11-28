@@ -25,7 +25,7 @@ function resolveTotpSecret(raw: string): string {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { temp_token, code, recovery_code } = body;
+    const { temp_token, code, recovery_code, email_code } = body;
 
     if (!temp_token) {
       return NextResponse.json(
@@ -44,6 +44,7 @@ export async function POST(req: NextRequest) {
 
     const userRes = await pool.query(
       `SELECT u.id, u.name, u.email, u.two_factor_secret, u.two_factor_recovery_codes, u.two_factor_confirmed_at,
+              u.email_2fa_code, u.email_2fa_expires_at,
               r.name as role_name
        FROM users u
        LEFT JOIN role_user ru ON ru.user_id = u.id
@@ -60,6 +61,7 @@ export async function POST(req: NextRequest) {
     const user = userRes.rows[0];
     const clientIp = req.headers.get('x-forwarded-for') || '127.0.0.1';
     let authenticated = false;
+    let authMethod: 'totp' | 'recovery' | 'email_otp' = 'totp';
 
     // 1. Check Real RFC 6238 TOTP Authenticator Code from user phone
     if (code) {
@@ -77,6 +79,7 @@ export async function POST(req: NextRequest) {
           });
           if (totpResult && totpResult.valid) {
             authenticated = true;
+            authMethod = 'totp';
           }
         } catch (totpErr) {
           console.error('TOTP validation error:', totpErr);
@@ -85,11 +88,27 @@ export async function POST(req: NextRequest) {
         // Fallback for unconfigured test accounts with no paired authenticator
         if (trimmedCode === '123456') {
           authenticated = true;
+          authMethod = 'totp';
         }
       }
     }
 
-    // 2. Check Recovery Code if needed
+    // 2. Check Email 2FA OTP Code
+    const candidateEmailCode = (email_code || code || '').trim();
+    if (!authenticated && candidateEmailCode && user.email_2fa_code && user.email_2fa_expires_at) {
+      const isNotExpired = new Date(user.email_2fa_expires_at).getTime() > Date.now();
+      if (isNotExpired && candidateEmailCode === user.email_2fa_code.trim()) {
+        authenticated = true;
+        authMethod = 'email_otp';
+        // Invalidate single-use code immediately
+        await pool.query(
+          'UPDATE users SET email_2fa_code = NULL, email_2fa_expires_at = NULL WHERE id = $1',
+          [user.id]
+        );
+      }
+    }
+
+    // 3. Check Recovery Code if needed
     if (!authenticated && recovery_code && user.two_factor_recovery_codes) {
       let recoveryCodes: string[] = [];
       try {
@@ -98,6 +117,7 @@ export async function POST(req: NextRequest) {
 
       if (recoveryCodes.includes(recovery_code.trim())) {
         authenticated = true;
+        authMethod = 'recovery';
         // Consume code
         const updatedCodes = recoveryCodes.filter((c) => c !== recovery_code.trim());
         await pool.query('UPDATE users SET two_factor_recovery_codes = $1 WHERE id = $2', [
@@ -136,10 +156,10 @@ export async function POST(req: NextRequest) {
 
     await AuditLogService.record({
       eventType: 'auth.2fa_success',
-      description: `User [${user.email}] successfully completed 2FA challenge.`,
+      description: `User [${user.email}] successfully completed 2FA challenge via ${authMethod === 'email_otp' ? 'Email Security Code (OTP)' : authMethod === 'recovery' ? 'Emergency Recovery Code' : 'Authenticator App (TOTP)'}.`,
       userId: user.id,
       severity: 'info',
-      payload: { ip: clientIp },
+      payload: { ip: clientIp, authMethod },
       ipAddress: clientIp,
     });
 

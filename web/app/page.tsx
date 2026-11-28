@@ -60,6 +60,8 @@ import {
   ArrowLeft,
   ChevronDown,
   User,
+  Mail,
+  Smartphone,
 } from 'lucide-react';
 
 // --- Real Premier Hospital Photography (Homepage Only) ----------------------
@@ -448,11 +450,18 @@ export default function Home() {
   const [forgotSuccess, setForgotSuccess]                   = useState('');
   const [isResettingPassword, setIsResettingPassword]       = useState(false);
 
-  // 2FA Modal
-  const [show2FA, setShow2FA]         = useState(false);
-  const [tempToken, setTempToken]     = useState('');
-  const [totpCode, setTotpCode]       = useState('');
-  const [is2FAAdmin, setIs2FAAdmin]   = useState(false);
+  // 2FA Modal & Multi-Method State
+  const [show2FA, setShow2FA]                   = useState(false);
+  const [tempToken, setTempToken]               = useState('');
+  const [totpCode, setTotpCode]                 = useState('');
+  const [is2FAAdmin, setIs2FAAdmin]             = useState(false);
+  const [twoFactorMethod, setTwoFactorMethod]   = useState<'email' | 'totp'>('email');
+  const [emailOtpSent, setEmailOtpSent]         = useState(false);
+  const [emailOtpLoading, setEmailOtpLoading]   = useState(false);
+  const [emailOtpCooldown, setEmailOtpCooldown] = useState(0);
+  const [emailOtpMasked, setEmailOtpMasked]     = useState('');
+  const [emailOtpSuccess, setEmailOtpSuccess]   = useState('');
+  const [twoFactorError, setTwoFactorError]     = useState('');
 
   // Real TOTP 2FA Pairing Modal
   const [show2FAPairModal, setShow2FAPairModal]   = useState(false);
@@ -1033,6 +1042,15 @@ export default function Home() {
     }
   }, [loadPatients, loadAudit, loadStaffDirectory, fetchSaltPepperConfig]);
 
+  // Email 2FA countdown timer
+  useEffect(() => {
+    if (emailOtpCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setEmailOtpCooldown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [emailOtpCooldown]);
+
   // -- Auth Handlers --------------------------------------------------------
   const handleRegisterSelf = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1104,7 +1122,13 @@ export default function Home() {
         setTempToken(data.temp_token);
         const isAdmin = Boolean(data.is_admin || email.toLowerCase().includes('admin'));
         setIs2FAAdmin(isAdmin);
-        setTotpCode(''); // Never pre-fill hardcoded 123456! Always require real live code from authenticator app
+        setTotpCode('');
+        setTwoFactorMethod('email');
+        setEmailOtpSent(false);
+        setEmailOtpCooldown(0);
+        setEmailOtpMasked(data.masked_email || email);
+        setEmailOtpSuccess('');
+        setTwoFactorError('');
         setShow2FA(true);
       } else if (data.success && data.user) {
         setUser(data.user);
@@ -1125,13 +1149,50 @@ export default function Home() {
     }
   };
 
+  const handleSendEmailOtp = async () => {
+    setEmailOtpLoading(true);
+    setTwoFactorError('');
+    setEmailOtpSuccess('');
+    try {
+      const res = await fetch('/api/auth/two-factor-email-send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ temp_token: tempToken }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setEmailOtpSent(true);
+        setEmailOtpMasked(data.maskedEmail || email);
+        setEmailOtpCooldown(data.cooldown || 60);
+        setEmailOtpSuccess(data.message || 'Verification code sent to your email.');
+        if (data.sandboxNotice) {
+          triggerToast(`Notice: ${data.sandboxNotice}`);
+        }
+        if (data.demoHint) {
+          triggerToast(`Demo OTP Code: ${data.demoHint}`);
+        }
+      } else {
+        setTwoFactorError(data.message || 'Failed to dispatch email code.');
+      }
+    } catch {
+      setTwoFactorError('Network error while requesting verification code.');
+    } finally {
+      setEmailOtpLoading(false);
+    }
+  };
+
   const handleVerify2FA = async () => {
     setIsSubmitting(true);
+    setTwoFactorError('');
     try {
       const res = await fetch('/api/auth/two-factor-challenge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ temp_token: tempToken, code: totpCode }),
+        body: JSON.stringify({
+          temp_token: tempToken,
+          code: totpCode,
+          email_code: twoFactorMethod === 'email' ? totpCode : undefined,
+        }),
       });
       const data = await res.json();
       if (data.success && data.user) {
@@ -1145,12 +1206,10 @@ export default function Home() {
           fetchSaltPepperConfig();
         }
       } else {
-        setLoginError(data.message || 'Invalid 2FA code.');
-        setShow2FA(false);
+        setTwoFactorError(data.message || 'Invalid 2FA verification code.');
       }
     } catch {
-      setLoginError('2FA verification network error.');
-      setShow2FA(false);
+      setTwoFactorError('2FA verification network error.');
     } finally {
       setIsSubmitting(false);
     }
@@ -1908,44 +1967,158 @@ export default function Home() {
           <p>(c) 2026 MediVault  |  Secure Hospital Management System</p>
         </footer>
 
-        {/* -- 2FA Challenge Modal -- */}
+        {/* -- 2FA Multi-Method Challenge Modal (Email OTP & Authenticator TOTP) -- */}
         {show2FA && (
           <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-50 flex items-center justify-center p-4">
-            <div className="w-full max-w-sm rounded-2xl bg-slate-900 border border-cyan-500/50 p-6 space-y-5 shadow-2xl">
+            <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-cyan-500/50 p-6 space-y-5 shadow-2xl animate-in zoom-in-95">
               <div className="text-center space-y-2">
                 <div className="inline-flex h-12 w-12 rounded-xl bg-cyan-950 border border-cyan-500/40 items-center justify-center mx-auto shadow-md">
                   <Lock className="h-6 w-6 text-cyan-400" />
                 </div>
                 <h3 className="text-base font-bold text-white">Two-Factor Authentication</h3>
                 <p className="text-xs text-slate-300">
-                  Enter the live 6-digit verification code from your{' '}
-                  <span className="text-cyan-400 font-bold">Google Authenticator</span> or{' '}
-                  <span className="text-cyan-400 font-bold">Microsoft Authenticator</span> app.
+                  Select your verification method to authorize this clinical workstation session.
                 </p>
               </div>
 
-              <input
-                type="text"
-                maxLength={6}
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
-                placeholder="000000"
-                autoFocus
-                className="w-full text-center text-3xl font-mono tracking-[0.4em] font-black py-3 rounded-xl bg-slate-950 border border-cyan-500/50 text-cyan-300 focus:outline-none focus:border-cyan-400 placeholder:text-slate-700"
-              />
-
-              <div className="space-y-2">
+              {/* Method Switcher Tabs: Email vs Authenticator App */}
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold">
                 <button
                   type="button"
-                  onClick={handleVerify2FA}
-                  disabled={isSubmitting || totpCode.length < 6}
-                  className="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm transition-all disabled:opacity-50 cursor-pointer"
+                  onClick={() => { setTwoFactorMethod('email'); setTwoFactorError(''); }}
+                  className={`py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    twoFactorMethod === 'email'
+                      ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white font-bold shadow-md'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
                 >
-                  {isSubmitting ? 'Verifying...' : 'Verify & Authorize Session'}
+                  <Mail className="h-3.5 w-3.5" />
+                  <span>Email Verification</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShow2FA(false)}
+                  onClick={() => { setTwoFactorMethod('totp'); setTwoFactorError(''); }}
+                  className={`py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    twoFactorMethod === 'totp'
+                      ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white font-bold shadow-md'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  <span>Authenticator App</span>
+                </button>
+              </div>
+
+              {twoFactorError && (
+                <div className="p-3 rounded-xl bg-rose-950/80 border border-rose-500/40 text-rose-300 text-xs flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
+                  <span>{twoFactorError}</span>
+                </div>
+              )}
+
+              {/* Tab 1: Email Code (OTP via Resend) */}
+              {twoFactorMethod === 'email' ? (
+                <div className="space-y-4">
+                  {!emailOtpSent ? (
+                    <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3 text-center">
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        A secure 6-digit one-time verification code will be dispatched to your registered address:
+                      </p>
+                      <div className="font-mono text-cyan-300 text-xs sm:text-sm font-bold bg-slate-900 py-1.5 px-3 rounded-lg border border-cyan-500/30 inline-block">
+                        {emailOtpMasked || email || 'your registered email'}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSendEmailOtp}
+                        disabled={emailOtpLoading}
+                        className="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                      >
+                        {emailOtpLoading ? (
+                          <>
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            <span>Dispatching Security Code...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Mail className="h-3.5 w-3.5" />
+                            <span>Send 6-Digit Code to Email</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-400">Sent to: <strong className="text-cyan-300">{emailOtpMasked}</strong></span>
+                        <button
+                          type="button"
+                          onClick={handleSendEmailOtp}
+                          disabled={emailOtpLoading || emailOtpCooldown > 0}
+                          className="text-cyan-400 hover:text-cyan-300 font-semibold disabled:text-slate-500 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          {emailOtpCooldown > 0 ? `Resend in ${emailOtpCooldown}s` : 'Resend Code'}
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        maxLength={6}
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
+                        placeholder="000000"
+                        autoFocus
+                        className="w-full text-center text-3xl font-mono tracking-[0.4em] font-black py-3 rounded-xl bg-slate-950 border border-cyan-500/50 text-cyan-300 focus:outline-none focus:border-cyan-400 placeholder:text-slate-700"
+                      />
+
+                      {emailOtpSuccess && (
+                        <div className="text-[11px] text-emerald-400 text-center font-medium">
+                          {emailOtpSuccess}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* Tab 2: Authenticator App (RFC 6238 TOTP) */
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-300 text-center">
+                    Enter the live 6-digit code from your{' '}
+                    <span className="text-cyan-400 font-bold">Google Authenticator</span> or{' '}
+                    <span className="text-cyan-400 font-bold">Microsoft Authenticator</span> app.
+                  </p>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="000000"
+                    autoFocus
+                    className="w-full text-center text-3xl font-mono tracking-[0.4em] font-black py-3 rounded-xl bg-slate-950 border border-cyan-500/50 text-cyan-300 focus:outline-none focus:border-cyan-400 placeholder:text-slate-700"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-2 pt-1">
+                {(twoFactorMethod === 'totp' || emailOtpSent) && (
+                  <button
+                    type="button"
+                    onClick={handleVerify2FA}
+                    disabled={isSubmitting || totpCode.length < 6}
+                    className="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm transition-all disabled:opacity-50 cursor-pointer shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <RefreshCw className="h-4 w-4 animate-spin" />
+                        <span>Verifying Security Code...</span>
+                      </>
+                    ) : (
+                      <span>Verify & Authorize Session</span>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setShow2FA(false); setTwoFactorError(''); }}
                   className="w-full py-2 text-xs text-slate-400 hover:text-white transition-colors cursor-pointer"
                 >
                   Cancel

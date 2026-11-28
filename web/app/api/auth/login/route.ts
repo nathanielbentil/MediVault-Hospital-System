@@ -124,12 +124,18 @@ export async function POST(req: NextRequest) {
       });
 
       const isAdmin = userRole.toLowerCase().includes('admin') || cleanEmail.includes('admin');
+      const maskEmail = (em: string) => {
+        if (!em || !em.includes('@')) return em;
+        const [l, d] = em.split('@');
+        return (l.length <= 2 ? `${l[0]}*` : `${l[0]}${'*'.repeat(Math.max(3, l.length - 2))}${l[l.length - 1]}`) + `@${d}`;
+      };
 
       return NextResponse.json({
         success: true,
         two_factor_required: true,
         is_admin: isAdmin,
         has_paired_authenticator: Boolean(user.two_factor_secret && user.two_factor_confirmed_at),
+        masked_email: maskEmail(user.email),
         message: 'Two-Factor Authentication is required.',
         temp_token: tempToken,
       });
