@@ -455,6 +455,7 @@ export default function Home() {
   const [tempToken, setTempToken]               = useState('');
   const [totpCode, setTotpCode]                 = useState('');
   const [is2FAAdmin, setIs2FAAdmin]             = useState(false);
+  const [hasPairedAuth, setHasPairedAuth]       = useState(false);
   const [twoFactorMethod, setTwoFactorMethod]   = useState<'email' | 'totp'>('email');
   const [emailOtpSent, setEmailOtpSent]         = useState(false);
   const [emailOtpLoading, setEmailOtpLoading]   = useState(false);
@@ -1122,6 +1123,7 @@ export default function Home() {
         setTempToken(data.temp_token);
         const isAdmin = Boolean(data.is_admin || email.toLowerCase().includes('admin'));
         setIs2FAAdmin(isAdmin);
+        setHasPairedAuth(Boolean(data.has_paired_authenticator));
         setTotpCode('');
         setTwoFactorMethod('email');
         setEmailOtpSent(false);
@@ -2081,17 +2083,29 @@ export default function Home() {
               ) : (
                 /* Tab 2: Authenticator App (RFC 6238 TOTP) */
                 <div className="space-y-3">
-                  <p className="text-xs text-slate-300 text-center">
-                    Enter the live 6-digit code from your{' '}
-                    <span className="text-cyan-400 font-bold">Google Authenticator</span> or{' '}
-                    <span className="text-cyan-400 font-bold">Microsoft Authenticator</span> app.
-                  </p>
+                  {!hasPairedAuth ? (
+                    <div className="p-3 rounded-xl bg-amber-950/70 border border-amber-500/40 text-amber-300 text-xs space-y-1.5 text-center">
+                      <div className="font-bold flex items-center justify-center gap-1.5">
+                        <AlertTriangle className="h-4 w-4 text-amber-400" />
+                        <span>No Phone Authenticator Paired</span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        This account was never paired with Google Authenticator on your phone. Please switch to the <strong className="text-cyan-400 cursor-pointer underline" onClick={() => setTwoFactorMethod('email')}>Email Verification</strong> tab, or enter demo code <strong className="font-mono text-amber-400 font-bold">123456</strong>.
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-300 text-center">
+                      Enter the live 6-digit code from your{' '}
+                      <span className="text-cyan-400 font-bold">Google Authenticator</span> or{' '}
+                      <span className="text-cyan-400 font-bold">Microsoft Authenticator</span> app.
+                    </p>
+                  )}
                   <input
                     type="text"
                     maxLength={6}
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
-                    placeholder="000000"
+                    placeholder={hasPairedAuth ? "000000" : "123456"}
                     autoFocus
                     className="w-full text-center text-3xl font-mono tracking-[0.4em] font-black py-3 rounded-xl bg-slate-950 border border-cyan-500/50 text-cyan-300 focus:outline-none focus:border-cyan-400 placeholder:text-slate-700"
                   />
